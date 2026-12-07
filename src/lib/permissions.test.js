@@ -146,7 +146,7 @@ describe('canAccessPage', () => {
   });
 
   test('overtime + SYSTEM pages are admin/owner only', () => {
-    for (const key of ['overtime', 'knowledge', 'helpdesk', 'events', 'departments']) {
+    for (const key of ['overtime', 'knowledge', 'helpdesk', 'events', 'departments', 'teams']) {
       expect(canAccessPage('user', key)).toBe(false);
       expect(canAccessPage('manager', key)).toBe(false);
       expect(canAccessPage('admin', key)).toBe(true);
@@ -205,7 +205,7 @@ describe('monitor role (read-only, department-scoped)', () => {
     ]) {
       expect(canAccessPage('monitor', key)).toBe(true);
     }
-    for (const key of ['forms', 'helpdesk', 'events', 'audit', 'team_status', 'users', 'departments', 'knowledge']) {
+    for (const key of ['forms', 'helpdesk', 'events', 'audit', 'team_status', 'users', 'departments', 'teams', 'knowledge']) {
       expect(canAccessPage('monitor', key)).toBe(false);
     }
   });

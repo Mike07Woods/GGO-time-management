@@ -25,7 +25,7 @@ function fullName(p) {
 export default function Directory() {
   const { getStatus } = usePresence();
   useWatchPresence();
-  const { scoped, deptIds, deptName: scopeDeptName } = useMonitorScope();
+  const { scoped, teamMemberIds, deptName: scopeDeptName } = useMonitorScope();
 
   const [people, setPeople] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -37,10 +37,10 @@ export default function Directory() {
 
   const loadPeople = useCallback(async () => {
     setLoading(true);
-    if (scoped && !deptIds) return; // wait for the team's departments
+    if (scoped && !teamMemberIds) return; // wait for the team list
     // Monitors and managers only ever load their own team's people.
     let pq = supabase.from('profiles').select('*').order('first_name', { ascending: true });
-    if (scoped) pq = pq.in('department_id', deptIds);
+    if (scoped) pq = pq.in('id', teamMemberIds);
     const [peopleRes, deptRes] = await Promise.all([
       pq,
       supabase.from('departments').select('id, name').order('name', { ascending: true }),
@@ -49,7 +49,7 @@ export default function Directory() {
     setPeople(peopleRes.data || []);
     setDepartments(deptRes.error ? [] : deptRes.data || []);
     setLoading(false);
-  }, [scoped, deptIds]);
+  }, [scoped, teamMemberIds]);
 
   const deptName = useMemo(() => {
     const map = {};

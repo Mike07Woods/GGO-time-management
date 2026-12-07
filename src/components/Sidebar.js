@@ -23,6 +23,7 @@ import {
   CalendarCheck,
   ScrollText,
   Building2,
+  UsersRound,
   UserCog,
   Activity,
 } from 'lucide-react';
@@ -77,6 +78,7 @@ const GROUPS = [
       { to: '/helpdesk', key: 'helpdesk', label: 'Help Desk', icon: LifeBuoy },
       { to: '/events', key: 'events', label: 'Events', icon: CalendarCheck },
       { to: '/departments', key: 'departments', label: 'Departments', icon: Building2 },
+      { to: '/teams', key: 'teams', label: 'Teams', icon: UsersRound },
       { to: '/users', key: 'users', label: 'Users', icon: UserCog },
       { to: '/audit', key: 'audit', label: 'Audit Log', icon: ScrollText },
     ],

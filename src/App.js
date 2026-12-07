@@ -43,6 +43,7 @@ const Events = lazy(() => import('./pages/Events'));
 const AuditLog = lazy(() => import('./pages/AuditLog'));
 const UserManagement = lazy(() => import('./pages/UserManagement'));
 const Departments = lazy(() => import('./pages/Departments'));
+const Teams = lazy(() => import('./pages/Teams'));
 const TeamStatus = lazy(() => import('./pages/TeamStatus'));
 const Settings = lazy(() => import('./pages/Settings'));
 
@@ -136,6 +137,7 @@ export default function App() {
         <Route path="/helpdesk" element={<RequireAccess pageKey="helpdesk"><HelpDesk /></RequireAccess>} />
         <Route path="/events" element={<RequireAccess pageKey="events"><Events /></RequireAccess>} />
         <Route path="/departments" element={<RequireAccess pageKey="departments"><Departments /></RequireAccess>} />
+        <Route path="/teams" element={<RequireAccess pageKey="teams"><Teams /></RequireAccess>} />
         <Route path="/users" element={<RequireAccess pageKey="users"><UserManagement /></RequireAccess>} />
         <Route path="/audit" element={<RequireAccess pageKey="audit"><AuditLog /></RequireAccess>} />
 

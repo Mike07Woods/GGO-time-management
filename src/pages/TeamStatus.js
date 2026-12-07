@@ -75,7 +75,7 @@ function initials(p) {
 export default function TeamStatus() {
   const { user, profile } = useAuth();
   const { isManager, isAdmin } = useRole();
-  const { deptIds, deptName: teamNames } = useMonitorScope();
+  const { teamMemberIds, deptName: teamNames } = useMonitorScope();
   const toast = useToast();
   const { enabled, allPresence, getStatus, statusById, statusTypes, settings } = usePresence();
   useWatchPresence();
@@ -196,16 +196,16 @@ export default function TeamStatus() {
   // Resolve the live (stale-aware) status object for a person.
   const statusOf = useCallback((p) => getStatus(p.id), [getStatus]);
 
-  // Team-scoped list: managers see only their own department(s) (own + ones they
-  // lead); a manager with no team sees nobody. Admins/owners use the filter.
+  // Team-scoped list: managers see only the departments and teams they manage;
+  // a manager with no team sees nobody. Admins/owners use the filter.
   const deptScoped = useMemo(() => {
     return people.filter((p) => {
-      if (!adminView) return !!deptIds && deptIds.includes(p.department_id);
+      if (!adminView) return !!teamMemberIds && teamMemberIds.includes(p.id);
       if (deptFilter === 'all') return true;
       if (deptFilter === 'unassigned') return !p.department_id;
       return p.department_id === deptFilter;
     });
-  }, [people, deptFilter, adminView, deptIds]);
+  }, [people, deptFilter, adminView, teamMemberIds]);
 
   // Summary counts (over the department-scoped list, before the status filter).
   const summary = useMemo(() => {
