@@ -75,7 +75,7 @@ function shiftTime(v) {
 export default function Dashboard() {
   const { user, profile } = useAuth();
   const { isManager } = useRole();
-  const { isMonitor, deptName } = useMonitorScope();
+  const { isMonitor, scoped, teamMemberIds, deptName } = useMonitorScope();
 
   const [loading, setLoading] = useState(true);
   const [upcomingShifts, setUpcomingShifts] = useState([]);
@@ -149,16 +149,29 @@ export default function Dashboard() {
   }, [user, profile]);
 
   // Team snapshot — manager/admin/owner only (cheap count-only queries).
+  // Managers see counts for their own team (the departments + teams they
+  // manage); admins/owners see the whole company.
   useEffect(() => {
     if (!user || !isManager) return undefined;
+    if (scoped && !teamMemberIds) return undefined; // wait for the team list
     let active = true;
 
     async function loadTeam() {
+      let employeesQ = supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('is_active', true);
+      let clockedInQ = supabase.from('time_entries').select('id', { count: 'exact', head: true }).in('status', ['active', 'on_break']);
+      let approvalsQ = supabase.from('timesheets').select('id', { count: 'exact', head: true }).eq('status', 'submitted');
+      let ticketsQ = supabase.from('helpdesk_tickets').select('id', { count: 'exact', head: true }).in('status', ['open', 'in_progress']);
+      if (scoped) {
+        employeesQ = employeesQ.in('id', teamMemberIds);
+        clockedInQ = clockedInQ.in('user_id', teamMemberIds);
+        approvalsQ = approvalsQ.in('user_id', teamMemberIds);
+        ticketsQ = ticketsQ.in('submitted_by', teamMemberIds);
+      }
       const [employeesRes, clockedInRes, approvalsRes, ticketsRes] = await Promise.all([
-        supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('is_active', true),
-        supabase.from('time_entries').select('id', { count: 'exact', head: true }).in('status', ['active', 'on_break']),
-        supabase.from('timesheets').select('id', { count: 'exact', head: true }).eq('status', 'submitted'),
-        supabase.from('helpdesk_tickets').select('id', { count: 'exact', head: true }).in('status', ['open', 'in_progress']),
+        employeesQ,
+        clockedInQ,
+        approvalsQ,
+        ticketsQ,
       ]);
       if (!active) return;
       setTeamStats({
@@ -173,7 +186,7 @@ export default function Dashboard() {
     return () => {
       active = false;
     };
-  }, [user, isManager]);
+  }, [user, isManager, scoped, teamMemberIds]);
 
   const firstName = profile?.first_name || 'there';
   const today = new Date().toLocaleDateString(undefined, {
@@ -254,8 +267,8 @@ export default function Dashboard() {
             tone="blue"
             loading={!teamStats}
             value={teamStats?.employees}
-            label="Active Employees"
-            sub="Currently active"
+            label={scoped ? 'Team Members' : 'Active Employees'}
+            sub={scoped ? deptName || 'No team assigned' : 'Currently active'}
           />
           <StatCard
             icon={UserCheck}
@@ -280,7 +293,7 @@ export default function Dashboard() {
             loading={!teamStats}
             value={teamStats?.tickets}
             label="Open Tickets"
-            sub="Unresolved help desk"
+            sub={scoped ? 'Raised by your team' : 'Unresolved help desk'}
           />
         </div>
       )}
