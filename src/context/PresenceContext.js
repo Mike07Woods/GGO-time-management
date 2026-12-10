@@ -34,6 +34,11 @@ export function PresenceProvider({ children }) {
   const statusTypesRef = useRef([]);
   const notifiedOverrunRef = useRef(null); // status-instance already alerted on
   const broadcastRef = useRef(null); // realtime broadcast channel for status changes
+  // When I last changed my status on this device (performance.now(), immune to a
+  // wrong PC clock). A read of my own row that STARTED before this is stale: it
+  // was answered before my write landed and must not overwrite the new status.
+  // That race made a just-picked disposition jump back to the old one.
+  const lastLocalChangeRef = useRef(0);
 
   // Keep refs in sync.
   useEffect(() => {
@@ -89,12 +94,14 @@ export function PresenceProvider({ children }) {
   // Just MY row — all most people need. Merges into state instead of replacing it.
   const fetchMyPresence = useCallback(async () => {
     if (!userId) return;
+    const startedAt = performance.now();
     const { data, error } = await supabase
       .from('user_presence')
       .select('user_id, status_type_id, custom_note, last_active_at, afk_at, updated_at')
       .eq('user_id', userId)
       .maybeSingle();
     if (error || !data) return;
+    if (lastLocalChangeRef.current >= startedAt) return; // stale: I changed status meanwhile
     setAllPresence((prev) => ({ ...prev, [userId]: data }));
   }, [userId]);
 
@@ -110,24 +117,42 @@ export function PresenceProvider({ children }) {
   }, []);
   const watching = watchers > 0;
 
+  // Returns { error } — callers should tell the user when the save failed instead
+  // of leaving a status on screen that the server never stored.
   const setMyStatus = useCallback(
     async (statusTypeId, note) => {
-      if (!userId || !statusTypeId) return;
+      if (!userId || !statusTypeId) return { error: null };
       const now = new Date().toISOString();
       const unchanged = myStatusIdRef.current === statusTypeId;
       // Same status and nothing new to say -> nothing to do (don't restart the timer).
-      if (unchanged && note === undefined) return;
+      if (unchanged && note === undefined) return { error: null };
       const payload = { user_id: userId, status_type_id: statusTypeId, last_active_at: now };
       // `updated_at` marks when the CURRENT status began, so only a real change
       // moves it. Saving a note on the same status must not reset "for X min" or
       // the over-limit timer.
       if (!unchanged) payload.updated_at = now;
       if (note !== undefined) payload.custom_note = note || null;
-      // Optimistic local update.
-      setAllPresence((prev) => ({ ...prev, [userId]: { ...(prev[userId] || {}), ...payload } }));
-      await supabase.from('user_presence').upsert(payload, { onConflict: 'user_id' });
+      // Optimistic local update (remember the previous row to roll back on failure).
+      let previous = null;
+      lastLocalChangeRef.current = performance.now();
+      setAllPresence((prev) => {
+        previous = prev[userId] || null;
+        return { ...prev, [userId]: { ...(prev[userId] || {}), ...payload } };
+      });
+      const { error } = await supabase.from('user_presence').upsert(payload, { onConflict: 'user_id' });
+      if (error) {
+        lastLocalChangeRef.current = performance.now();
+        setAllPresence((prev) => {
+          const next = { ...prev };
+          if (previous) next[userId] = previous;
+          else delete next[userId];
+          return next;
+        });
+        return { error };
+      }
       // Broadcast the change so other clients update instantly (no full refetch).
       broadcastRef.current?.send({ type: 'broadcast', event: 'status', payload });
+      return { error: null };
     },
     [userId]
   );
@@ -136,7 +161,8 @@ export function PresenceProvider({ children }) {
   const setMyStatusByName = useCallback(
     async (name, note) => {
       const st = statusTypes.find((t) => t.name === name);
-      if (st) await setMyStatus(st.id, note);
+      if (!st) return { error: null };
+      return setMyStatus(st.id, note);
     },
     [statusTypes, setMyStatus]
   );
@@ -350,8 +376,8 @@ export function usePresence() {
       statusById: () => null,
       getStatus: () => ({ name: 'Offline', color: '#6B7280', emoji: '⚫' }),
       staleMinutes: 30,
-      setMyStatus: async () => {},
-      setMyStatusByName: async () => {},
+      setMyStatus: async () => ({ error: null }),
+      setMyStatusByName: async () => ({ error: null }),
       refreshSettings: async () => {},
       reloadStatusTypes: async () => {},
       watchOthers: () => () => {},

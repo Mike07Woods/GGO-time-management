@@ -4,7 +4,7 @@
 //   Break     -> toggle 'on_break' / 'active' with break_start / break_end
 //   Clock out -> capture GPS, compute total_hours, mark 'completed'
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../context/ToastContext';
 import { usePresence } from '../context/PresenceContext';
@@ -15,19 +15,58 @@ import { SkeletonList } from '../components/Skeleton';
 import DepartmentClockBoard from '../components/DepartmentClockBoard';
 
 // Promisified geolocation lookup. Resolves to { lat, lng } or rejects with a message.
-function getPosition() {
+// Clock-in/out used to wait for a fresh HIGH-ACCURACY fix (up to 10s, and forever
+// while the browser's location prompt sat unanswered) before writing anything —
+// agents saw the button hang and clicked again. Now: normal accuracy (desktops
+// have no GPS anyway), accept a fix up to 5 min old, and never wait more than
+// `maxWaitMs` in total — the punch is saved without coordinates rather than late.
+// Rejections carry `code`: 1 = blocked by the user, 2 = unavailable (e.g. Windows
+// location services off), 3 = timed out, 'unsupported', 'slow' (our own cap).
+function getPosition(maxWaitMs = 3000) {
+  const fail = (message, code) => Object.assign(new Error(message), { code });
   return new Promise((resolve, reject) => {
     if (!('geolocation' in navigator)) {
-      reject(new Error('Geolocation is not supported by this browser.'));
+      reject(fail('Geolocation is not supported by this browser.', 'unsupported'));
       return;
     }
+    const cap = setTimeout(() => reject(fail('Location took too long.', 'slow')), maxWaitMs);
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      (err) => reject(new Error(err.message || 'Could not get your location.')),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      (pos) => {
+        clearTimeout(cap);
+        resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      },
+      (err) => {
+        clearTimeout(cap);
+        reject(fail(err.message || 'Could not get your location.', err.code));
+      },
+      { enableHighAccuracy: false, timeout: maxWaitMs, maximumAge: 5 * 60000 }
     );
   });
 }
+
+// What to tell someone whose location isn't reaching us.
+const LOCATION_HELP = {
+  prompt: {
+    title: 'Allow your location',
+    body: 'Your browser is asking to use your location — click "Allow" so your clock-ins and clock-outs are stamped with it.',
+  },
+  denied: {
+    title: 'Your location is blocked',
+    body:
+      'Your clock-ins and clock-outs are being saved WITHOUT your location. To fix it: click the icon at the left of the ' +
+      'web address (padlock / settings) → Site settings → Location → Allow, then press "Re-check".',
+  },
+  unavailable: {
+    title: 'Your location is off',
+    body:
+      'Your clock-ins and clock-outs are being saved WITHOUT your location. Turn on Windows location: Start → Settings → ' +
+      'Privacy & security → Location → turn on "Location services" and "Let apps access your location", then press "Re-check".',
+  },
+  unsupported: {
+    title: 'Location not supported',
+    body: 'This browser cannot share your location. Please use Google Chrome or Microsoft Edge.',
+  },
+};
 
 function formatTime(value) {
   if (!value) return '—';
@@ -111,6 +150,22 @@ export default function TimeClock() {
   // from the header menu or another tab, which this page never saw before. The
   // short delay lets the database trigger finish opening the new segment.
   const myStatusId = myPresence?.status_type_id || null;
+
+  // When I switch disposition on THIS device, remember the moment by this
+  // device's own clock. The timer then counts from exactly that instant and never
+  // depends on a database timestamp. (The database clock is correct; it is the
+  // office PCs whose clocks run ~1 min FAST, so a server timestamp looks "old" to
+  // them and the timer started at 0:45+.) After a page refresh there is no
+  // local moment, so it falls back to the stored `updated_at`.
+  const prevStatusRef = useRef(null);
+  const [switchedAt, setSwitchedAt] = useState(null); // { id, at }
+  useEffect(() => {
+    if (prevStatusRef.current && myStatusId && prevStatusRef.current !== myStatusId) {
+      setSwitchedAt({ id: myStatusId, at: Date.now() });
+    }
+    prevStatusRef.current = myStatusId;
+  }, [myStatusId]);
+
   useEffect(() => {
     if (!entry) return undefined;
     const t = setTimeout(loadToday, 1000);
@@ -167,6 +222,100 @@ export default function TimeClock() {
     return () => clearInterval(t);
   }, []);
 
+  // Warm the browser's location cache (and surface any permission prompt) as soon
+  // as the page opens, so the Clock in / Clock out click doesn't wait on it.
+  // The same check drives the "location is off" warning: null = fine (or not
+  // known yet), otherwise a key of LOCATION_HELP.
+  const [locIssue, setLocIssue] = useState(null);
+  const [locChecking, setLocChecking] = useState(false);
+  const permStateRef = useRef(null); // 'granted' | 'denied' | 'prompt' | null (unknown)
+
+  // Map a failed lookup to a warning. Our own short cap at clock-in ('slow') says
+  // nothing about whether location is on, so it never raises the warning.
+  const noteLocationError = useCallback((err) => {
+    if (err?.code === 'slow' && permStateRef.current !== 'denied') return;
+    if (err?.code === 'unsupported') setLocIssue('unsupported');
+    else if (err?.code === 1 || permStateRef.current === 'denied') setLocIssue('denied');
+    else if (permStateRef.current === 'prompt') setLocIssue('prompt');
+    else setLocIssue('unavailable');
+  }, []);
+
+  const checkLocation = useCallback(async () => {
+    setLocChecking(true);
+    try {
+      await getPosition(15000);
+      setLocIssue(null);
+    } catch (err) {
+      noteLocationError(err.code === 'slow' ? { code: 3 } : err);
+    } finally {
+      setLocChecking(false);
+    }
+  }, [noteLocationError]);
+
+  useEffect(() => {
+    let status = null;
+    const onPermChange = () => {
+      permStateRef.current = status?.state || null;
+      checkLocation();
+    };
+    (async () => {
+      try {
+        status = await navigator.permissions?.query({ name: 'geolocation' });
+        if (status) {
+          permStateRef.current = status.state;
+          if (status.state === 'denied') setLocIssue('denied');
+          else if (status.state === 'prompt') setLocIssue('prompt');
+          status.addEventListener('change', onPermChange);
+        }
+      } catch {
+        // Permissions API not available — the lookup below still tells us.
+      }
+      checkLocation();
+    })();
+    return () => status?.removeEventListener('change', onPermChange);
+  }, [checkLocation]);
+
+  // Re-read just the open shift, quietly (no skeleton). The page used to load it
+  // once and never again, so a tab left open overnight still showed yesterday's
+  // shift after the server auto-clocked it out (Clock out then failed), and a
+  // second tab still said "Clocked out" after clocking in on the first (agents
+  // clocked in twice).
+  const refreshEntry = useCallback(async () => {
+    const { data, error } = await supabase
+      .from('time_entries')
+      .select('*')
+      .eq('user_id', user.id)
+      .in('status', ['active', 'on_break'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) return null;
+    setEntry((prev) => (prev?.id === data?.id && prev?.status === data?.status ? prev : data || null));
+    return data || null;
+  }, [user.id]);
+
+  // Whenever the tab comes back into view or focus, sync with the server.
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === 'visible') refreshEntry();
+    };
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('focus', onShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      window.removeEventListener('focus', onShow);
+    };
+  }, [refreshEntry]);
+
+  // A tab left open in front of everything all day never fires those events,
+  // so also re-check every 30 s (one small indexed query).
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') refreshEntry();
+    }, 30000);
+    return () => clearInterval(t);
+  }, [refreshEntry]);
+
   async function loadState() {
     setLoading(true);
 
@@ -204,11 +353,21 @@ export default function TimeClock() {
     if (busy) return;
     setBusy(true);
     try {
+      // Another tab/device may already have clocked in — check before opening a
+      // second shift.
+      const existing = await refreshEntry();
+      if (existing) {
+        toast.info('You are already clocked in.');
+        return;
+      }
+
       let coords = { lat: null, lng: null };
       try {
         coords = await getPosition();
+        setLocIssue(null);
       } catch (geoErr) {
         toast.info(`Location not captured: ${geoErr.message}`);
+        noteLocationError(geoErr);
       }
 
       const { data, error } = await supabase
@@ -223,13 +382,19 @@ export default function TimeClock() {
         .select()
         .single();
       if (error) {
-        toast.error(error.message);
+        // The server refuses a second open shift (see supabase-clock-reliability.sql).
+        if (/already clocked in/i.test(error.message)) {
+          await refreshEntry();
+          toast.info('You are already clocked in.');
+        } else {
+          toast.error(error.message);
+        }
         return;
       }
-      setEntry(data);
-      await setMyStatusByName('Active');
-      await loadToday();
+      setEntry(data); // timeline reloads from the entry change
       toast.success('Clocked in');
+      const { error: stErr } = await setMyStatusByName('Active');
+      if (stErr) toast.error(`Clocked in, but your status did not update: ${stErr.message}`);
     } finally {
       setBusy(false);
     }
@@ -247,6 +412,7 @@ export default function TimeClock() {
     setBusy(false);
     if (error) {
       toast.error(error.message);
+      refreshEntry(); // the shift may have been closed elsewhere
       return;
     }
     setEntry(data);
@@ -266,6 +432,7 @@ export default function TimeClock() {
     setBusy(false);
     if (error) {
       toast.error(error.message);
+      refreshEntry(); // the shift may have been closed elsewhere
       return;
     }
     setEntry(data);
@@ -281,8 +448,10 @@ export default function TimeClock() {
     setBusy(true);
     try {
       const isNoteStatus = NOTE_STATUSES.includes(name.toLowerCase());
-      await setMyStatusByName(name, isNoteStatus ? note : '');
-      await loadToday();
+      const { error } = await setMyStatusByName(name, isNoteStatus ? note : '');
+      if (error) toast.error(`Disposition not saved — please try again. (${error.message})`);
+      // No await on the timeline here: it reloads by itself ~1s after the status
+      // changes. Waiting for it kept every button disabled for that long.
     } finally {
       setBusy(false);
     }
@@ -303,14 +472,18 @@ export default function TimeClock() {
       let coords = { lat: null, lng: null };
       try {
         coords = await getPosition();
+        setLocIssue(null);
       } catch (geoErr) {
         toast.info(`Location not captured: ${geoErr.message}`);
+        noteLocationError(geoErr);
       }
 
       const clockOutAt = new Date();
       const totalHours = Math.max(0, (clockOutAt.getTime() - new Date(entry.clock_in).getTime()) / 3600000);
 
-      const { error } = await supabase
+      // Only close it if it is still open: the server may already have closed it
+      // (auto clock-out) while this tab was left open.
+      const { data: closed, error } = await supabase
         .from('time_entries')
         .update({
           clock_out: clockOutAt.toISOString(),
@@ -319,16 +492,22 @@ export default function TimeClock() {
           total_hours: Number(totalHours.toFixed(2)),
           status: 'completed',
         })
-        .eq('id', entry.id);
+        .eq('id', entry.id)
+        .in('status', ['active', 'on_break'])
+        .select('id');
       if (error) {
         toast.error(error.message);
+        await loadState();
         return;
       }
       setEntry(null);
+      if (!closed || closed.length === 0) {
+        toast.info('This shift was already closed (automatic clock-out). Refreshed.');
+      } else {
+        toast.success(`Clocked out — ${totalHours.toFixed(2)} h logged`);
+      }
       await setMyStatusByName('Offline');
       await loadState();
-      await loadToday();
-      toast.success(`Clocked out — ${totalHours.toFixed(2)} h logged`);
     } finally {
       setBusy(false);
     }
@@ -345,13 +524,16 @@ export default function TimeClock() {
   }
   // Total shift time since clock-in.
   const elapsed = () => hms(entry?.clock_in);
-  // Time in the CURRENT disposition (resets each time they switch). Prefers the
-  // open segment's start (survives refreshes) but only when it is for the status
-  // the user is in NOW; otherwise it uses when the current status began. It no
-  // longer falls back to the shift's clock-in time, which showed the total.
+  // Time in the CURRENT disposition (resets each time they switch). Uses when the
+  // current status began (`updated_at`, stamped by this same device's clock, so it
+  // lines up with the ticking `now`). The segment's started_at is stamped by the
+  // (correct) database clock, which differs from a PC whose clock is wrong and made
+  // the timer start at ~0:46 instead of 0:00. The segment is only a fallback, and the shift's
+  // clock-in time (the total) is the last resort.
   const dispElapsed = () => {
+    if (switchedAt && switchedAt.id === myStatusId) return hms(switchedAt.at);
     const segIsCurrent = openSeg && currentDisp && openSeg.kind === currentDisp.name;
-    return hms(segIsCurrent ? openSeg.started_at : myPresence?.updated_at || openSeg?.started_at || entry?.clock_in);
+    return hms(myPresence?.updated_at || (segIsCurrent ? openSeg.started_at : null) || entry?.clock_in);
   };
 
   const onBreak = entry?.status === 'on_break';
@@ -366,6 +548,23 @@ export default function TimeClock() {
           <p>Clock in and out — your location is stamped automatically.</p>
         </div>
       </div>
+
+      {locIssue && LOCATION_HELP[locIssue] && (
+        <div
+          className={'alert ' + (locIssue === 'prompt' ? 'alert--info' : 'alert--error')}
+          role="alert"
+          style={{ marginBottom: 16 }}
+        >
+          <strong>📍 {LOCATION_HELP[locIssue].title}.</strong> {LOCATION_HELP[locIssue].body}
+          {locIssue !== 'unsupported' && (
+            <div className="row" style={{ gap: 8, marginTop: 10 }}>
+              <button className="btn btn--sm btn--ghost" disabled={locChecking} onClick={checkLocation}>
+                {locChecking ? 'Checking…' : 'Re-check'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {entry && prompt && (
         <div className="alert alert--info" role="alert" style={{ marginBottom: 16 }}>

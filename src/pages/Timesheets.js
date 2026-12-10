@@ -12,6 +12,7 @@ import { Timer } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { useMonitorScope } from '../hooks/useMonitorScope';
 import { SkeletonList } from '../components/Skeleton';
+import ShiftEditor from '../components/ShiftEditor';
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -45,7 +46,7 @@ function prettyDate(d) {
 
 export default function Timesheets() {
   const { user, profile } = useAuth();
-  const { isManager } = useRole();
+  const { isManager, isManagerOrAbove } = useRole();
   const { isMonitor, scoped, memberIds } = useMonitorScope();
   const toast = useToast();
 
@@ -352,6 +353,11 @@ export default function Timesheets() {
           </>
         )}
       </div>
+
+      {/* Managers: correct the selected person's shifts (not their own) */}
+      {isManagerOrAbove && !viewingOwn && (
+        <ShiftEditor userId={selectedUser} weekStart={weekStart} onChanged={loadWeek} />
+      )}
 
       {/* Timesheets list */}
       <div className="card" style={{ marginTop: 18 }}>

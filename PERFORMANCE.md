@@ -36,6 +36,7 @@ heartbeats would broadcast N² again.
 | `pages/TeamStatus.js` | 60s | `time_entry_breaks` (today) | while page open |
 | `pages/TeamStatus.js` | 30s | re-render tick (no fetch) | display only |
 | `pages/TimeClock.js` | 1s | re-render tick (no fetch) | clock display only |
+| `pages/TimeClock.js` | on tab focus / visible (not a timer) | own open `time_entries` row (1 row) | keeps stale tabs from showing a shift the server already closed, or "clocked out" after clocking in on another tab |
 
 ## Presence design (why it's cheap now)
 - **Disposition change** → optimistic local update + one `upsert` + one

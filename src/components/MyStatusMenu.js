@@ -5,7 +5,11 @@
 // global PresenceProvider. Renders nothing until presence is enabled.
 
 import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { usePresence } from '../context/PresenceContext';
+import { useToast } from '../context/ToastContext';
+import { useAuth } from '../hooks/useAuth';
+import { supabase } from '../supabaseClient';
 
 // Statuses that should prompt the user for a note (e.g. what the meeting is about).
 const NOTE_STATUSES = ['in meeting', 'coaching'];
@@ -13,7 +17,27 @@ const needsNote = (name) => NOTE_STATUSES.includes((name || '').toLowerCase());
 
 export default function MyStatusMenu() {
   const { enabled, statusTypes, myPresence, statusById, setMyStatus, settings } = usePresence();
+  const toast = useToast();
+  const { user } = useAuth();
   const [open, setOpen] = useState(false);
+  // Whether I have an open shift, checked each time the menu opens. A status
+  // change while not clocked in is not recorded on any timesheet, so say so.
+  const [clockedIn, setClockedIn] = useState(null); // null = unknown
+  useEffect(() => {
+    if (!open || !user?.id) return undefined;
+    let cancelled = false;
+    supabase
+      .from('time_entries')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .in('status', ['active', 'on_break'])
+      .then(({ count, error }) => {
+        if (!cancelled) setClockedIn(error ? null : (count || 0) > 0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, user?.id]);
   const [note, setNote] = useState('');
   const ref = useRef(null);
   const noteInputRef = useRef(null);
@@ -42,7 +66,9 @@ export default function MyStatusMenu() {
 
   const pick = (st) => {
     const includeNote = settings.allow_custom_notes || needsNote(st.name);
-    setMyStatus(st.id, includeNote ? note : undefined);
+    setMyStatus(st.id, includeNote ? note : undefined).then(({ error } = {}) => {
+      if (error) toast.error(`Status not saved — please try again. (${error.message})`);
+    });
     if (needsNote(st.name)) {
       // Keep the menu open so they can type what the meeting/coaching is about.
       setTimeout(() => noteInputRef.current?.focus(), 0);
@@ -84,6 +110,11 @@ export default function MyStatusMenu() {
         }
         .mystatus__opt:hover { background: rgba(127,127,127,0.12); }
         .mystatus__check { margin-left: auto; color: var(--text-secondary); }
+        .mystatus__warn {
+          margin: 0 4px 8px; padding: 8px; border-radius: var(--radius-sm);
+          background: rgba(240,136,139,0.14); color: var(--text-primary); font-size: 12.5px; line-height: 1.4;
+        }
+        .mystatus__warn a { font-weight: 600; }
         .mystatus__note { padding: 8px 6px 4px; border-top: 1px solid var(--border-color); margin-top: 6px; }
         .mystatus__note .input { font-size: 13px; }
       `}</style>
@@ -100,6 +131,14 @@ export default function MyStatusMenu() {
       {open && (
         <div className="mystatus__menu">
           <div className="mystatus__title">Set your status</div>
+          {clockedIn === false && (
+            <div className="mystatus__warn">
+              You're not clocked in, so this time isn't recorded.{' '}
+              <Link to="/timeclock" onClick={() => setOpen(false)}>
+                Clock in
+              </Link>
+            </div>
+          )}
           {statusTypes.map((st) => (
             <button key={st.id} className="mystatus__opt" onClick={() => pick(st)}>
               <span className="mystatus__dot" style={{ background: st.color }} />
